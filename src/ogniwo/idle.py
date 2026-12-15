@@ -125,32 +125,32 @@ class ActivityWatch:
             return list(self._names)
 
     def _run(self) -> None:
-        open_fds: list[int] = []
+        open_fds: dict[int, str] = {}
         open_paths: tuple[str, ...] = ()
+        skipped: set[str] = set()
         while not self._stop.is_set():
-            paths = tuple(str(path) for path in find_event_devices(self._names_now()))
+            live = [str(path) for path in find_event_devices(self._names_now())]
+            skipped.intersection_update(live)
+            paths = tuple(path for path in live if path not in skipped)
             if paths != open_paths:
                 for fd in open_fds:
                     os.close(fd)
-                open_fds = []
-                opened: list[str] = []
+                open_fds = {}
                 for path in paths:
                     try:
-                        open_fds.append(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
-                        opened.append(path)
+                        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
                     except OSError:
                         continue
-                open_paths = tuple(opened)
+                    open_fds[fd] = path
+                open_paths = tuple(open_fds.values())
                 self.watching = bool(open_fds)
             if not open_fds:
                 self._stop.wait(1.0)
                 continue
             try:
-                readable, _, _ = select.select(open_fds, [], [], 1.0)
+                readable, _, _ = select.select(list(open_fds), [], [], 1.0)
             except (OSError, ValueError):
                 open_paths = ()
-                continue
-            if not readable:
                 continue
             saw_input = False
             for fd in readable:
@@ -159,6 +159,10 @@ class ActivityWatch:
                 except BlockingIOError:
                     continue
                 except OSError:
+                    # Ktoś przejął urządzenie na wyłączność. Pomijamy ten węzeł,
+                    # ruch z pozostałych interfejsów myszy nadal się liczy.
+                    skipped.add(open_fds.pop(fd))
+                    os.close(fd)
                     open_paths = ()
                     continue
                 if chunk:
