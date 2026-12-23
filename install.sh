@@ -65,6 +65,11 @@ cp "${SCRIPT_DIR}/src/ogniwo/"*.py "${APP_DIR}/ogniwo/"
 install -m 755 "${SCRIPT_DIR}/src/tray_helper.py" "${APP_DIR}/tray_helper.py"
 install -m 644 "${SCRIPT_DIR}/icons/ogniwo.svg" "${ICON_DIR}/${APP_ID}.svg"
 install -m 644 "${SCRIPT_DIR}/README.md" "${APP_DIR}/README.md"
+if [[ -f "${SCRIPT_DIR}/udev/99-ogniwo-naga-v3.rules" ]]; then
+  mkdir -p "${APP_DIR}/udev"
+  install -m 644 "${SCRIPT_DIR}/udev/99-ogniwo-naga-v3.rules" "${APP_DIR}/udev/99-ogniwo-naga-v3.rules"
+  install -m 755 "${SCRIPT_DIR}/enable-naga-v3.sh" "${APP_DIR}/enable-naga-v3.sh"
+fi
 
 cat > "${BIN_DIR}/ogniwo" <<EOF
 #!/usr/bin/env bash
@@ -119,4 +124,7 @@ echo
 echo "Zainstalowano ${APP_NAME} v${VERSION}"
 echo "  Uruchom:  ogniwo"
 echo "  Pliki:    ${APP_DIR}"
+if [[ ! -f /etc/udev/rules.d/99-ogniwo-naga-v3.rules ]]; then
+  echo "  Naga V3 Pro:  sudo ${APP_DIR}/enable-naga-v3.sh"
+fi
 echo

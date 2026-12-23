@@ -9,6 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from .hid_razer import HidError, HidMouse, discover_hid, read_battery_raw, read_charging as hid_read_charging
+from .hid_razer import read_hid_sample
+from .hid_razer import read_idle_seconds as hid_read_idle
+from .hid_razer import write_idle_seconds as hid_write_idle
+
 HID_ROOT = Path("/sys/bus/hid/devices")
 
 # Modele, dla których razermouse zawsze zapisuje charge_status = 0.
@@ -34,9 +39,12 @@ class Mouse:
     name: str
     path: Path
     pid: int | None
+    hid: HidMouse | None = None
 
     @property
     def charging_known(self) -> bool:
+        if self.hid is not None:
+            return True
         return self.pid not in CHARGING_UNSUPPORTED_PIDS
 
 
@@ -109,38 +117,58 @@ def _serial_key(serial: str, name: str, dirname: str) -> str:
 
 
 def discover(root: Path = HID_ROOT) -> list[Mouse]:
-    if not root.is_dir():
-        return []
     found: list[Mouse] = []
-    for dev in sorted(path for path in root.iterdir() if path.is_dir()):
-        if not (dev / "charge_level").is_file():
-            continue
-        try:
-            dtype = _read_text(dev / "device_type")
-        except OSError:
-            dtype = ""
-        name = friendly_name(dtype or dev.name)
-        try:
-            serial = _read_text(dev / "device_serial")
-        except OSError:
-            serial = ""
-        found.append(
-            Mouse(
+    seen: set[str] = set()
+    if root.is_dir():
+        for dev in sorted(path for path in root.iterdir() if path.is_dir()):
+            if not (dev / "charge_level").is_file():
+                continue
+            try:
+                dtype = _read_text(dev / "device_type")
+            except OSError:
+                dtype = ""
+            name = friendly_name(dtype or dev.name)
+            try:
+                serial = _read_text(dev / "device_serial")
+            except OSError:
+                serial = ""
+            mouse = Mouse(
                 key=_serial_key(serial, name, dev.name),
                 name=name,
                 path=dev,
                 pid=pid_from_dirname(dev.name),
             )
+            found.append(mouse)
+            seen.add(mouse.key)
+            if mouse.pid is not None:
+                seen.add(f"pid:{mouse.pid:04x}")
+    for hid in discover_hid(root):
+        key = _serial_key(hid.serial, hid.name, hid.sysfs.name)
+        if key in seen or f"pid:{hid.pid:04x}" in seen:
+            continue
+        found.append(
+            Mouse(
+                key=key,
+                name=hid.name,
+                path=hid.sysfs,
+                pid=hid.pid,
+                hid=hid,
+            )
         )
+        seen.add(key)
     return found
 
 
 def read_raw(mouse: Mouse) -> int:
+    if mouse.hid is not None:
+        return read_battery_raw(mouse.hid)
     text = _read_text(mouse.path / "charge_level")
     return int(text)
 
 
 def read_charging(mouse: Mouse) -> bool | None:
+    if mouse.hid is not None:
+        return hid_read_charging(mouse.hid)
     if not mouse.charging_known:
         return None
     try:
@@ -149,21 +177,51 @@ def read_charging(mouse: Mouse) -> bool | None:
         return None
 
 
+def read_mouse_idle(mouse: Mouse) -> int | None:
+    if mouse.hid is not None:
+        try:
+            return hid_read_idle(mouse.hid)
+        except HidError:
+            return None
+    from .idle import IDLE_FILE, read_idle_seconds
+
+    return read_idle_seconds(mouse.path / IDLE_FILE)
+
+
+def write_mouse_idle(mouse: Mouse, seconds: int) -> None:
+    if mouse.hid is not None:
+        hid_write_idle(mouse.hid, seconds)
+        return
+    from .idle import IDLE_FILE, write_idle_seconds
+
+    path = mouse.path / IDLE_FILE
+    if not path.is_file():
+        raise FileNotFoundError(str(path))
+    write_idle_seconds(path, seconds)
+
+
 def sample_mice(mice: list[Mouse], trackers: dict[str, LevelTracker]) -> list[Sample]:
     samples: list[Sample] = []
     for mouse in mice:
         tracker = trackers.setdefault(mouse.key, LevelTracker())
+        charging: bool | None
         try:
-            raw = read_raw(mouse)
+            if mouse.hid is not None:
+                raw, charging = read_hid_sample(mouse.hid)
+            else:
+                raw = read_raw(mouse)
+                charging = None
             percent = tracker.push(raw)
             error = None
         except (OSError, ValueError) as exc:
             percent = tracker.last_good
             error = str(exc)
-        try:
-            charging = read_charging(mouse)
-        except OSError:
             charging = None
+        if mouse.hid is None and error is None:
+            try:
+                charging = read_charging(mouse)
+            except OSError:
+                charging = None
         samples.append(Sample(mouse=mouse, percent=percent, charging=charging, error=error))
     return samples
 

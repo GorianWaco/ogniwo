@@ -254,7 +254,7 @@ class OgniwoWindow(Adw.ApplicationWindow):
             self._set_percent(None, 15)
             self.device.set_text("Nie widzę myszy z baterią")
             self.bar.set_fraction(0)
-            self.detail.set_text("Podłącz odbiornik Razer. OpenRazer musi widzieć urządzenie.")
+            self.detail.set_text("Podłącz mysz Razer z baterią. Naga V3 Pro działa bez sterownika OpenRazer.")
             self.extra.set_text("")
             return
         if asleep:

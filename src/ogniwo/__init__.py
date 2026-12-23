@@ -2,4 +2,4 @@
 
 APP_ID = "pl.gorian.Ogniwo"
 APP_NAME = "Ogniwo"
-__version__ = "1.1.0"
+__version__ = "1.2.3"

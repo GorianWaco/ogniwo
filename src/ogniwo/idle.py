@@ -12,6 +12,8 @@ from pathlib import Path
 SLEEP_MIN_MINUTES = 1
 SLEEP_MAX_MINUTES = 60
 IDLE_FILE = "device_idle_time"
+# keyd przejmuje węzły Nagi na wyłączność. Ruch myszy widać wtedy tylko tutaj.
+KEYD_POINTER_NAME = "keyd virtual pointer"
 
 
 def clamp_sleep_minutes(value: object, default: int = 5) -> int:
@@ -56,6 +58,8 @@ def find_event_devices(
     needles = [name.strip().lower() for name in names if name.strip()]
     if not needles or not sys_root.is_dir():
         return []
+    if KEYD_POINTER_NAME not in needles:
+        needles.append(KEYD_POINTER_NAME)
     found: list[Path] = []
     for event in sorted(sys_root.glob("event*")):
         name_file = event / "device" / "name"

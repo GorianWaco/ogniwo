@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ogniwo.battery import LevelTracker, friendly_name, percent_from_raw, pid_from_dirname
 from ogniwo.battery import discover, sample_mice
+from ogniwo.hid_razer import build_report, crc, discover_hid, parse_pid
 from ogniwo.config import (
     Settings,
     load_runtime,
@@ -77,6 +78,68 @@ class DiscoverTests(unittest.TestCase):
             samples = sample_mice(mice, {})
             self.assertEqual(samples[0].percent, 28)
             self.assertIsNone(samples[0].charging)
+
+
+class HidReportTests(unittest.TestCase):
+    def test_battery_report_crc(self) -> None:
+        report = build_report(0x07, 0x80, 0x02)
+        self.assertEqual(len(report), 90)
+        self.assertEqual(report[1], 0x1F)
+        self.assertEqual(report[6], 0x07)
+        self.assertEqual(report[7], 0x80)
+        self.assertEqual(report[88], crc(report))
+
+    def test_parse_pid(self) -> None:
+        self.assertEqual(parse_pid("0003:00001532:000000E8"), 0x00E8)
+
+    def test_discover_naga_v3_control_interface(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "hid"
+            usb = Path(tmp) / "usb"
+            iface = usb / "iface3"
+            iface.mkdir(parents=True)
+            (iface / "bInterfaceNumber").write_text("03\n", encoding="utf-8")
+            dev = root / "0003:1532:00E8.0004"
+            # Symulacja: hid device leży pod interfejsem USB.
+            real = iface / "0003:1532:00E8.0004"
+            real.mkdir()
+            (real / "uevent").write_text(
+                "HID_ID=0003:00001532:000000E8\nHID_UNIQ=PM2648H38705066\n",
+                encoding="utf-8",
+            )
+            (real / "hidraw" / "hidraw3").mkdir(parents=True)
+            root.mkdir()
+            (root / "0003:1532:00E8.0004").symlink_to(real)
+            mice = discover_hid(root)
+            self.assertEqual(len(mice), 1)
+            self.assertEqual(mice[0].name, "Razer Naga V3 Pro")
+            self.assertEqual(mice[0].serial, "PM2648H38705066")
+            self.assertEqual(mice[0].interface, 3)
+            self.assertEqual(mice[0].hidraw, Path("/dev/hidraw3"))
+            found = discover(root)
+            self.assertEqual(len(found), 1)
+            self.assertIsNotNone(found[0].hid)
+            self.assertEqual(found[0].name, "Razer Naga V3 Pro")
+
+    def test_discover_naga_v3_without_hidraw_node(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "hid"
+            usb = Path(tmp) / "usb"
+            iface = usb / "iface3"
+            iface.mkdir(parents=True)
+            (iface / "bInterfaceNumber").write_text("03\n", encoding="utf-8")
+            (usb / "busnum").write_text("99\n", encoding="utf-8")
+            (usb / "devnum").write_text("99\n", encoding="utf-8")
+            real = iface / "0003:1532:00E8.0004"
+            real.mkdir()
+            (real / "uevent").write_text(
+                "HID_ID=0003:00001532:000000E8\nHID_UNIQ=PM2648H38705066\n",
+                encoding="utf-8",
+            )
+            root.mkdir()
+            (root / "0003:1532:00E8.0004").symlink_to(real)
+            mice = discover_hid(root)
+            self.assertEqual(mice, [])
 
 
 class PolicyTests(unittest.TestCase):
@@ -217,6 +280,27 @@ class IdleTests(unittest.TestCase):
             (dev_root / "event2").write_text("", encoding="utf-8")
             found = find_event_devices(["Razer Naga V2 HyperSpeed"], sys_root, dev_root)
             self.assertEqual(found, [dev_root / "event6"])
+
+    def test_event_nodes_include_keyd_virtual_pointer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sys_root = root / "sys"
+            dev_root = root / "dev"
+            naga = sys_root / "event6"
+            (naga / "device").mkdir(parents=True)
+            (naga / "device" / "name").write_text("Razer Naga V3 Pro\n", encoding="utf-8")
+            pointer = sys_root / "event18"
+            (pointer / "device").mkdir(parents=True)
+            (pointer / "device" / "name").write_text("keyd virtual pointer\n", encoding="utf-8")
+            keyboard = sys_root / "event17"
+            (keyboard / "device").mkdir(parents=True)
+            (keyboard / "device" / "name").write_text("keyd virtual keyboard\n", encoding="utf-8")
+            (dev_root).mkdir()
+            (dev_root / "event6").write_text("", encoding="utf-8")
+            (dev_root / "event17").write_text("", encoding="utf-8")
+            (dev_root / "event18").write_text("", encoding="utf-8")
+            found = find_event_devices(["Razer Naga V3 Pro"], sys_root, dev_root)
+            self.assertEqual(found, [dev_root / "event18", dev_root / "event6"])
 
 
 class IconTests(unittest.TestCase):

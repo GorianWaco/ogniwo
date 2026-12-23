@@ -16,7 +16,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib  # noqa: E402
 
 from . import APP_ID, APP_NAME, __version__
-from .battery import LevelTracker, Sample, discover, primary, sample_mice
+from .battery import LevelTracker, Sample, discover, primary, read_mouse_idle, sample_mice, write_mouse_idle
 from .config import (
     Settings,
     load_runtime,
@@ -28,12 +28,9 @@ from .config import (
     stored_sleep_minutes,
 )
 from .idle import (
-    IDLE_FILE,
     ActivityWatch,
     clamp_sleep_minutes,
-    read_idle_seconds,
     sleep_seconds,
-    write_idle_seconds,
 )
 from .icon_draw import draw_badge, tone_for
 from .notify import Notifier
@@ -109,8 +106,11 @@ class OgniwoApp(Adw.Application):
             self.window.load_settings(self.settings)
             self._activity.set_idle_seconds(sleep_seconds(self.settings.sleep_minutes))
             self._activity.start()
+            # Po włączeniu komputera mysz jest w użyciu: pokaż poziom od razu.
+            self._activity.mark()
+            self._asleep = False
             self._start_tray()
-            self.refresh_now(battery=False)
+            self.refresh_now(battery=True)
             self._schedule_poll()
             threading.Thread(target=self._silence_openrazer, name="ogniwo-openrazer", daemon=True).start()
             if stored_sleep_minutes(settings_path()) is None:
@@ -166,7 +166,7 @@ class OgniwoApp(Adw.Application):
 
     def _read_device_sleep(self) -> int | None:
         for mouse in discover():
-            seconds = read_idle_seconds(mouse.path / IDLE_FILE)
+            seconds = read_mouse_idle(mouse)
             if seconds is not None:
                 return clamp_sleep_minutes(round(seconds / 60))
         return None
@@ -177,13 +177,10 @@ class OgniwoApp(Adw.Application):
         error = ""
         stored = 0
         for mouse in discover():
-            path = mouse.path / IDLE_FILE
-            if not path.is_file():
-                continue
             try:
-                write_idle_seconds(path, seconds)
+                write_mouse_idle(mouse, seconds)
                 wrote += 1
-                read_back = read_idle_seconds(path)
+                read_back = read_mouse_idle(mouse)
                 if read_back is not None:
                     stored = read_back
             except OSError as exc:
@@ -234,7 +231,9 @@ class OgniwoApp(Adw.Application):
             return True
         recently_used = now - last < self.settings.poll_seconds
         due = now - self._last_battery_read >= self.settings.poll_seconds
-        if recently_used and due:
+        paused = now - last >= 0.35
+        # Odczyt USB na chwilę przejmuje interfejs myszy. Rób to po pauzie w ruchu.
+        if recently_used and due and paused:
             self.refresh_now(battery=True)
         return True
 
@@ -242,9 +241,6 @@ class OgniwoApp(Adw.Application):
         if not self.samples:
             self.refresh_now(battery=False)
             return
-        self.samples = [
-            Sample(mouse=item.mouse, percent=None, charging=None) for item in self.samples
-        ]
         self._update_view()
 
     def _on_wake(self) -> None:
@@ -254,10 +250,7 @@ class OgniwoApp(Adw.Application):
         if self._quitting:
             return False
         self._asleep = False
-        if time.monotonic() - self._last_battery_read >= self.settings.poll_seconds:
-            self.refresh_now(battery=True)
-        else:
-            self._update_view()
+        self._update_view()
         return False
 
     def check_now(self) -> None:
